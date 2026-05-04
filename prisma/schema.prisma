@@ -1,0 +1,315 @@
+// EduTrack AI - Database Schema
+// Comprehensive schema covering students, profiles, courses, assessments,
+// AI tutoring, parent/authority access, and immutable audit logs
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// USERS & AUTH
+// ============================================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  password      String
+  name          String
+  role          String    @default("STUDENT") // STUDENT | PARENT | AUTHORITY | ADMIN
+  avatar        String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Student-specific
+  studentProfile  StudentProfile?
+  enrollments     Enrollment[]
+  attempts        AssessmentAttempt[]
+  chatSessions    ChatSession[]
+  activityLogs    ActivityLog[]
+
+  // Parent-specific
+  parentLinks   ParentLink[] @relation("ParentRelation")
+
+  // Reverse relation: a student can have multiple parents
+  childLinks    ParentLink[] @relation("ChildRelation")
+
+  // Authority canton assignment
+  cantonId      String?
+  canton        Canton?   @relation(fields: [cantonId], references: [id])
+}
+
+model ParentLink {
+  id        String @id @default(cuid())
+  parentId  String
+  childId   String
+  parent    User   @relation("ParentRelation", fields: [parentId], references: [id], onDelete: Cascade)
+  child     User   @relation("ChildRelation", fields: [childId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([parentId, childId])
+}
+
+// ============================================================
+// STUDENT LEARNING PROFILE (Pedagogical Baseline)
+// ============================================================
+
+model StudentProfile {
+  id                String   @id @default(cuid())
+  userId            String   @unique
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Calibration scores (0-100)
+  visualScore       Int      @default(50)
+  auditoryScore     Int      @default(50)
+  kinestheticScore  Int      @default(50)
+
+  // Cognitive endurance
+  preferredSession  String   @default("BURST") // BURST | DEEP_WORK | BALANCED
+  focusMinutes      Int      @default(25)
+
+  // Frustration handling
+  feedbackStyle     String   @default("SOCRATIC") // SOCRATIC | DIRECT | HYBRID
+
+  // Motivation
+  motivationType    String   @default("INTRINSIC") // INTRINSIC | EXTRINSIC | MIXED
+
+  // Calibration completion
+  isCalibrated      Boolean  @default(false)
+  calibratedAt      DateTime?
+
+  // Curriculum
+  gradeLevel        String   @default("Grade 9")
+  curriculum        String   @default("Lehrplan 21")
+
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+// ============================================================
+// CURRICULUM, COURSES, MODULES
+// ============================================================
+
+model Subject {
+  id          String   @id @default(cuid())
+  name        String   // e.g., "Mathematics"
+  code        String   @unique // e.g., "MATH"
+  description String?
+  icon        String?
+  color       String?
+
+  modules     Module[]
+  competencies Competency[]
+
+  createdAt   DateTime @default(now())
+}
+
+model Module {
+  id          String   @id @default(cuid())
+  subjectId   String
+  subject     Subject  @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  title       String   // e.g., "Quadratics: Intro & Vertex"
+  slug        String   @unique
+  description String?
+  order       Int      @default(0)
+  difficulty  String   @default("intermediate") // beginner, intermediate, advanced
+  estimatedMinutes Int @default(45)
+
+  // Content
+  videoUrl       String?
+  videoTitle     String?
+  contentMarkdown String? // Rich text lesson content
+
+  // Relations
+  assessments    Assessment[]
+  enrollments    Enrollment[]
+  competencyMaps ModuleCompetency[]
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Enrollment {
+  id          String   @id @default(cuid())
+  userId      String
+  moduleId    String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  module      Module   @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+
+  status      String   @default("NOT_STARTED") // NOT_STARTED | IN_PROGRESS | COMPLETED
+  progress    Int      @default(0) // 0-100
+  startedAt   DateTime?
+  completedAt DateTime?
+
+  @@unique([userId, moduleId])
+}
+
+// ============================================================
+// COMPETENCY FRAMEWORK (Lehrplan 21 compliance)
+// ============================================================
+
+model Competency {
+  id          String   @id @default(cuid())
+  subjectId   String
+  subject     Subject  @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  code        String   @unique // e.g., "MA.1.A.2"
+  title       String
+  description String?
+  category    String?  // e.g., "Hard Skill", "Soft Skill"
+
+  modules     ModuleCompetency[]
+
+  createdAt   DateTime @default(now())
+}
+
+model ModuleCompetency {
+  moduleId      String
+  competencyId  String
+  module        Module     @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  competency    Competency @relation(fields: [competencyId], references: [id], onDelete: Cascade)
+
+  @@id([moduleId, competencyId])
+}
+
+// ============================================================
+// ASSESSMENTS & GRADING
+// ============================================================
+
+model Assessment {
+  id          String   @id @default(cuid())
+  moduleId    String
+  module      Module   @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+
+  type        String   // MCQ | HANDWRITTEN | TEXT_RESPONSE | MIXED
+  title       String
+  questionsJson String // JSON array of question objects
+  totalPoints Int      @default(100)
+  order       Int      @default(0)
+
+  attempts    AssessmentAttempt[]
+
+  createdAt   DateTime @default(now())
+}
+
+model AssessmentAttempt {
+  id            String   @id @default(cuid())
+  assessmentId  String
+  userId        String
+  assessment    Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Results
+  score         Float?   // 0.0 - 6.0 (Swiss grade scale)
+  percentage    Int?     // 0-100
+  responsesJson String?  // User's answers
+  feedbackJson  String?  // AI-generated feedback per question
+
+  // Handwritten upload
+  uploadedImageUrl String?
+  visionAnalysis   String?  // AI's step-by-step analysis
+
+  // Status
+  status        String   @default("IN_PROGRESS") // IN_PROGRESS | SUBMITTED | GRADED | FAILED
+  startedAt     DateTime @default(now())
+  submittedAt   DateTime?
+  gradedAt      DateTime?
+
+  // Time tracking
+  durationSeconds Int?
+
+  // Methodology used by AI
+  aiMethodology String? // e.g., "Deep Structuring", "Socratic Hints"
+}
+
+// ============================================================
+// AI TUTOR CHAT
+// ============================================================
+
+model ChatSession {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  title       String   @default("New Chat")
+  context     String?  // Module context if any
+  moduleId    String?  // Optional link to module
+
+  messages    ChatMessage[]
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model ChatMessage {
+  id            String   @id @default(cuid())
+  sessionId     String
+  session       ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  role          String   // USER | ASSISTANT | SYSTEM
+  content       String
+  tokensUsed    Int?
+
+  createdAt     DateTime @default(now())
+}
+
+// ============================================================
+// IMMUTABLE AUDIT LOG (for authority compliance)
+// ============================================================
+
+model ActivityLog {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  action      String   // e.g., "module_started", "assessment_submitted"
+  category    String   // e.g., "Mathematics", "Physics"
+  subject     String?
+  module      String?
+  methodology String?  // AI methodology used
+  grade       Float?
+  durationSeconds Int?
+
+  metadata    String?  // JSON metadata
+  hash        String   // SHA-256 hash for tamper detection
+  previousHash String? // Chain to previous log entry
+
+  createdAt   DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+// ============================================================
+// AUTHORITY / CANTON
+// ============================================================
+
+model Canton {
+  id          String   @id @default(cuid())
+  name        String   @unique // e.g., "Kanton Bern"
+  code        String   @unique // e.g., "BE"
+  country     String   @default("Switzerland")
+
+  authorities User[]
+
+  createdAt   DateTime @default(now())
+}
+
+// ============================================================
+// SYSTEM SETTINGS (Admin Panel)
+// ============================================================
+
+model SystemSetting {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  value       String   // Encrypted for sensitive values
+  isSecret    Boolean  @default(false)
+  description String?
+
+  updatedAt   DateTime @updatedAt
+  updatedBy   String?
+}
